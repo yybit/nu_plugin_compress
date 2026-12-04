@@ -6,15 +6,18 @@ authors = ["yybit <yybit2@gmail.com>"]
 license = "Apache-2.0"
 homepage = "https://github.com/yybit/nu_plugin_compress"
 repository = "https://github.com/yybit/nu_plugin_compress"
-description = "A nushell plugin for compression and decompression, supporting zstd, gzip, bzip2, and xz."
+description = "A nushell plugin for compression and decompression, supporting zstd, gzip, bzip2, xz, tar and zip."
 readme = "README.md"
 include = ["**/*.rs", "Cargo.toml"]
-keywords = ["nu", "plugin", "compression", "gzip", "zstd"]
+keywords = ["nu", "plugin", "compression", "tar", "zip"]
 
 [dependencies]
 bzip2 = "0.6.1"
+chrono = "0.4"
 flate2 = "1.1.5"
 nu-plugin = "0.115.1"
 nu-protocol = { version = "0.115.1", features = ["plugin"] }
+tar = "0.4.46"
 xz2 = "0.1.7"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2", "deflate64", "bzip2", "zstd", "lzma", "xz", "chrono"] }
 zstd = "0.13.3"

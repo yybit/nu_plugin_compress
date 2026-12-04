@@ -1,5 +1,7 @@
+mod archive;
 mod compress;
 mod decompress;
+use archive::ArchiveCommand;
 use compress::CompressCommand;
 use decompress::DecompressCommand;
 use nu_plugin::Plugin;
@@ -21,6 +23,13 @@ impl Plugin for CompressPlugin {
             Box::new(DecompressCommand::Zstd),
             Box::new(DecompressCommand::Xz),
             Box::new(DecompressCommand::Bzip2),
+            Box::new(ArchiveCommand::FromArchive),
+            Box::new(ArchiveCommand::FromTar),
+            Box::new(ArchiveCommand::FromZip),
+            Box::new(ArchiveCommand::ToTar),
+            Box::new(ArchiveCommand::ToZip),
+            Box::new(ArchiveCommand::Open),
+            Box::new(ArchiveCommand::Save),
         ]
     }
 }
