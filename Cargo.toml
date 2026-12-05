@@ -15,8 +15,8 @@ keywords = ["nu", "plugin", "compression", "tar", "zip"]
 bzip2 = "0.6.1"
 chrono = "0.4"
 flate2 = "1.1.5"
-nu-plugin = "0.115.1"
-nu-protocol = { version = "0.115.1", features = ["plugin"] }
+nu-plugin = "0.117.0"
+nu-protocol = { version = "0.117.0", features = ["plugin"] }
 tar = "0.4.46"
 xz2 = "0.1.7"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2", "deflate64", "bzip2", "zstd", "lzma", "xz", "chrono"] }
