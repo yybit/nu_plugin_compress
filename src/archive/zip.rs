@@ -125,6 +125,12 @@ pub fn write(
                 let target = entry.target.unwrap_or_default();
                 writer.add_symlink(entry.name, target, options)
             }
+            Kind::Hardlink => {
+                return Err(LabeledError::new(format!(
+                    "zip cannot store hardlink '{}'; use to tar",
+                    entry.name
+                )));
+            }
             _ => writer.start_file(entry.name, options).and_then(|()| {
                 writer.write_all(&entry.data)?;
                 Ok(())
@@ -140,4 +146,63 @@ pub fn write(
 fn dos_time(date: chrono::DateTime<chrono::FixedOffset>) -> Option<zip::DateTime> {
     let local = date.with_timezone(&Local).naive_local();
     zip::DateTime::try_from(local).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, kind: Kind, data: &[u8], target: Option<&str>) -> Entry {
+        Entry {
+            name: name.into(),
+            kind,
+            data: data.to_vec(),
+            modified: None,
+            mode: Some(0o640),
+            target: target.map(String::from),
+        }
+    }
+
+    #[test]
+    fn round_trip() {
+        let table = vec![
+            entry("d", Kind::Dir, b"", None),
+            entry("d/a.txt", Kind::File, b"hi", None),
+            entry("s", Kind::Symlink, b"", Some("d/a.txt")),
+        ];
+        let bytes = write(table.into_iter().map(Ok), None).unwrap();
+        let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let rows: Vec<Row> = (0..archive.len())
+            .map(|i| row(&mut archive, i, false).unwrap())
+            .collect();
+        let summary: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r.name.trim_end_matches('/'),
+                    r.kind.as_str(),
+                    r.target.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("d", "dir", None),
+                ("d/a.txt", "file", None),
+                ("s", "symlink", Some("d/a.txt")),
+            ]
+        );
+        assert_eq!(rows[1].data.as_deref(), Some(&b"hi"[..]));
+        assert_eq!(rows[1].mode, Some(0o640));
+    }
+
+    #[test]
+    fn hardlink_is_rejected() {
+        let table = vec![
+            entry("a", Kind::File, b"hi", None),
+            entry("h", Kind::Hardlink, b"", Some("a")),
+        ];
+        assert!(write(table.into_iter().map(Ok), None).is_err());
+    }
 }

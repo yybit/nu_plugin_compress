@@ -62,7 +62,8 @@ fn row<R: Read>(mut entry: tar::Entry<'_, R>, list: bool) -> std::io::Result<Row
     let data = if list {
         None
     } else {
-        let mut data = Vec::with_capacity(size as usize);
+        // Not preallocated from `size`: the header is untrusted and can claim any size.
+        let mut data = Vec::new();
         entry.read_to_end(&mut data)?;
         Some(data)
     };
@@ -95,8 +96,12 @@ pub fn write(
                     .append_data(&mut header, format!("{}/", entry.name), std::io::empty())
                     .map_err(io_error)?;
             }
-            Kind::Symlink => {
-                header.set_entry_type(EntryType::Symlink);
+            Kind::Symlink | Kind::Hardlink => {
+                let entry_type = match entry.kind {
+                    Kind::Symlink => EntryType::Symlink,
+                    _ => EntryType::Link,
+                };
+                header.set_entry_type(entry_type);
                 header.set_size(0);
                 let target = entry.target.unwrap_or_default();
                 builder
@@ -113,4 +118,92 @@ pub fn write(
         }
     }
     builder.into_inner().map_err(io_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use nu_protocol::Span;
+
+    use super::*;
+
+    fn rows(bytes: &[u8]) -> Vec<std::io::Result<Row>> {
+        let mut archive = Archive::new(bytes);
+        let entries = archive.entries().unwrap();
+        entries
+            .take(16)
+            .map(|entry| entry.and_then(|e| row(e, false)))
+            .collect()
+    }
+
+    fn entry(name: &str, kind: Kind, data: &[u8], target: Option<&str>) -> Entry {
+        Entry {
+            name: name.into(),
+            kind,
+            data: data.to_vec(),
+            modified: None,
+            mode: Some(0o640),
+            target: target.map(String::from),
+        }
+    }
+
+    fn table() -> Vec<Entry> {
+        vec![
+            entry("d", Kind::Dir, b"", None),
+            entry("d/a.txt", Kind::File, b"hi", None),
+            entry("s", Kind::Symlink, b"", Some("d/a.txt")),
+            entry("h", Kind::Hardlink, b"", Some("d/a.txt")),
+        ]
+    }
+
+    #[test]
+    fn round_trip() {
+        let bytes = write(table().into_iter().map(Ok)).unwrap();
+        let rows: Vec<Row> = rows(&bytes).into_iter().map(Result::unwrap).collect();
+        let summary: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r.name.trim_end_matches('/'),
+                    r.kind.as_str(),
+                    r.target.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("d", "dir", None),
+                ("d/a.txt", "file", None),
+                ("s", "symlink", Some("d/a.txt")),
+                ("h", "hardlink", Some("d/a.txt")),
+            ]
+        );
+        assert_eq!(rows[1].data.as_deref(), Some(&b"hi"[..]));
+        assert_eq!(rows[1].mode, Some(0o640));
+    }
+
+    #[test]
+    fn hardlink_extracts() {
+        let bytes = write(table().into_iter().map(Ok)).unwrap();
+        let span = Span::test_data();
+        let values = rows(&bytes)
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|r| r.kind != Kind::Symlink)
+            .map(|r| r.into_value(span));
+        let dest = tempfile::tempdir().unwrap();
+        super::super::save::save(values, dest.path(), false).unwrap();
+        assert_eq!(std::fs::read(dest.path().join("h")).unwrap(), b"hi");
+    }
+
+    #[test]
+    fn untrusted_size_is_an_error() {
+        let mut header = Header::new_gnu();
+        header.set_path("big").unwrap();
+        header.set_size(1 << 62);
+        header.set_cksum();
+        let mut bytes = header.as_bytes().to_vec();
+        bytes.extend_from_slice(&[b'x'; 1024]);
+        assert!(rows(&bytes).iter().any(Result::is_err));
+    }
 }

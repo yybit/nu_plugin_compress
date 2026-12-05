@@ -201,10 +201,12 @@ impl PluginCommand for ArchiveCommand {
             ArchiveCommand::ToTar | ArchiveCommand::ToZip => {
                 "Input is the archive table, as `from tar`, `from zip` and `archive open` report \
                  it. A row needs a name and, for a file, data (binary or string); type (file, \
-                 dir or symlink; default file), modified, mode (int or 'rwxr-xr-x') and target \
-                 (for symlinks) are optional. Nothing is read from disk: use `archive open` for \
-                 that. Names are stored with '/' separators; absolute names and names \
-                 containing '..' are rejected."
+                 dir, symlink or hardlink; default file), modified, mode (int or 'rwxr-xr-x') \
+                 and target (for links) are optional. Zip has no hardlinks, so `to zip` rejects \
+                 them. Modes are reported as the nine rwx bits, so setuid, setgid and sticky \
+                 bits are lost on a round trip. Nothing is read from disk: use `archive open` for that. Names are \
+                 stored with '/' separators; absolute names and names containing '..' are \
+                 rejected."
             }
         }
     }
@@ -476,6 +478,7 @@ fn entry_from_value(value: Value) -> Result<Entry, LabeledError> {
             "file" => Kind::File,
             "dir" => Kind::Dir,
             "symlink" => Kind::Symlink,
+            "hardlink" => Kind::Hardlink,
             other => return Err(err(format!("unsupported entry type '{other}'"))),
         },
         Some(_) => return Err(err("'type' must be a string".into())),
@@ -487,11 +490,13 @@ fn entry_from_value(value: Value) -> Result<Entry, LabeledError> {
         None => None,
     };
 
-    // The type decides before data does: directory and symlink rows carry an empty data column.
+    // The type decides before data does: directory and link rows carry an empty data column.
     let (data, target) = match kind {
         Kind::Dir => (Vec::new(), None),
-        Kind::Symlink if target.is_some() => (Vec::new(), target),
-        Kind::Symlink => return Err(err(format!("symlink '{name}' has no target"))),
+        Kind::Symlink | Kind::Hardlink if target.is_some() => (Vec::new(), target),
+        Kind::Symlink | Kind::Hardlink => {
+            return Err(err(format!("{} '{name}' has no target", kind.as_str())));
+        }
         _ => match field("data") {
             Some(data) => (
                 data.coerce_binary().map_err(LabeledError::from)?.to_vec(),

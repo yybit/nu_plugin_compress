@@ -100,7 +100,9 @@ fn save_one(record: &Record, root: &Path, force: bool) -> Result<Option<(PathBuf
                 .expect("create_dirs_inside resolves inside root")
                 .components()
                 .count();
-            if !link_stays_inside(depth, target) {
+            if !link_stays_inside(depth, target)
+                || !existing_part_inside(&parent.join(target), root)
+            {
                 return Err(format!("symlink '{name}' points outside: '{target}'"));
             }
             clear(&path, force, name)?;
@@ -124,7 +126,36 @@ fn save_one(record: &Record, root: &Path, force: bool) -> Result<Option<(PathBuf
 }
 
 fn relative_path(name: &str) -> Result<PathBuf, String> {
-    archive_name(name).map(PathBuf::from)
+    let relative = archive_name(name)?;
+    #[cfg(windows)]
+    if let Some(part) = relative.split('/').find(|part| !windows_name_ok(part)) {
+        return Err(format!(
+            "'{name}': '{part}' is a device name or names a data stream on Windows"
+        ));
+    }
+    Ok(PathBuf::from(relative))
+}
+
+/// A ':' opens an NTFS alternate data stream, and a reserved name opens a device whatever its
+/// extension.
+#[cfg(any(windows, test))]
+fn windows_name_ok(part: &str) -> bool {
+    const RESERVED: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+    if part.contains(':') {
+        return false;
+    }
+    let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ');
+    let stem = stem.to_ascii_uppercase();
+    let numbered = ["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(prefix).is_some_and(|n| {
+            let mut chars = n.chars();
+            matches!(
+                (chars.next(), chars.next()),
+                (Some('0'..='9' | '¹' | '²' | '³'), None)
+            )
+        })
+    });
+    !RESERVED.contains(&stem.as_str()) && !numbered
 }
 
 /// Creates `relative` under `root` one directory at a time, refusing to pass through anything
@@ -162,9 +193,9 @@ fn create_dirs_inside(root: &Path, relative: &Path, name: &str) -> Result<PathBu
 }
 
 /// Whether a symlink whose real directory is `depth` levels below the destination root resolves
-/// inside the root. '..' is allowed only before any name: after one, it could step back out
-/// through a symlink, which a check on the text alone can't see. A target that only descends
-/// stays inside, since every symlink it passes through was checked the same way.
+/// inside the root, judging by the text alone. '..' is allowed only before any name: after one,
+/// it could step back out through a symlink. Symlinks that already exist along a target that
+/// descends are checked by `existing_part_inside`.
 fn link_stays_inside(mut depth: usize, target: &str) -> bool {
     let mut descended = false;
     for component in Path::new(target).components() {
@@ -176,6 +207,22 @@ fn link_stays_inside(mut depth: usize, target: &str) -> bool {
         }
     }
     true
+}
+
+/// Whether the longest prefix of `path` that exists resolves inside `root`. This catches a
+/// symlink already on disk that `link_stays_inside` can't see; the components that don't exist
+/// yet can only become symlinks by being extracted, which checks them in turn. A prefix that
+/// exists but can't be resolved, such as a dangling symlink, counts as outside.
+fn existing_part_inside(path: &Path, root: &Path) -> bool {
+    let Some(existing) = path
+        .ancestors()
+        .find(|prefix| fs::symlink_metadata(prefix).is_ok())
+    else {
+        return false;
+    };
+    existing
+        .canonicalize()
+        .is_ok_and(|resolved| resolved.starts_with(root))
 }
 
 /// Fails unless `path`, with any symlinks in it resolved, is inside `root`.
@@ -252,5 +299,62 @@ mod tests {
         assert!(!link_stays_inside(2, "../../../c"));
         assert!(!link_stays_inside(2, "/etc"));
         assert!(!link_stays_inside(0, ".."));
+    }
+
+    fn row(fields: &[(&str, &str)]) -> Value {
+        let span = nu_protocol::Span::test_data();
+        let mut record = Record::new();
+        for (key, value) in fields {
+            record.push(*key, Value::string(*value, span));
+        }
+        Value::record(record, span)
+    }
+
+    fn save_rows(dest: &Path, rows: Vec<Value>) -> Result<(), LabeledError> {
+        save(rows.into_iter(), dest, false)
+    }
+
+    #[test]
+    fn rejects_escaping_names() {
+        let dest = tempfile::tempdir().unwrap();
+        for name in ["../x", "a/../../x", "/tmp/x"] {
+            let rows = vec![row(&[("name", name), ("data", "hi")])];
+            assert!(save_rows(dest.path(), rows).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn rejects_link_through_existing_symlink() {
+        let outside = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), dest.path().join("sub")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(outside.path(), dest.path().join("sub")).unwrap();
+
+        let rows = vec![row(&[
+            ("name", "x"),
+            ("type", "symlink"),
+            ("target", "sub/f"),
+        ])];
+        assert!(save_rows(dest.path(), rows).is_err());
+        assert!(fs::symlink_metadata(dest.path().join("x")).is_err());
+
+        let rows = vec![
+            row(&[("name", "d"), ("type", "dir")]),
+            row(&[("name", "y"), ("type", "symlink"), ("target", "d/f")]),
+        ];
+        save_rows(dest.path(), rows).unwrap();
+    }
+
+    #[test]
+    fn windows_names() {
+        assert!(windows_name_ok("console.txt"));
+        assert!(windows_name_ok("COM10"));
+        assert!(!windows_name_ok("CON"));
+        assert!(!windows_name_ok("nul.txt"));
+        assert!(!windows_name_ok("com1"));
+        assert!(!windows_name_ok("LPT9.log"));
+        assert!(!windows_name_ok("a:stream"));
     }
 }

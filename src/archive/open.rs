@@ -17,14 +17,11 @@ pub fn open(arg: &str, cwd: &Path, rows: &mut Vec<Row>) -> Result<(), String> {
         None => None,
     };
     match name {
-        Some(name) if !meta.is_dir() => {
-            let data = fs::read(path).map_err(|e| path_error(path, e))?;
-            rows.push(row(name, Kind::File, &meta, None, Some(data)));
-        }
-        Some(name) => {
+        Some(name) if meta.is_dir() => {
             rows.push(row(name.clone(), Kind::Dir, &meta, None, Some(Vec::new())));
             walk(path, Some(&name), rows)?;
         }
+        Some(name) => rows.push(file_row(name, path, &meta)?),
         None if meta.is_dir() => walk(path, None, rows)?,
         None => return Err(format!("{}: names no entry", path.display())),
     }
@@ -59,11 +56,21 @@ fn walk(dir: &Path, prefix: Option<&str>, rows: &mut Vec<Row>) -> Result<(), Str
             rows.push(row(name.clone(), Kind::Dir, &meta, None, Some(Vec::new())));
             walk(&path, Some(&name), rows)?;
         } else {
-            let data = fs::read(&path).map_err(|e| path_error(&path, e))?;
-            rows.push(row(name, Kind::File, &meta, None, Some(data)));
+            rows.push(file_row(name, &path, &meta)?);
         }
     }
     Ok(())
+}
+
+/// Reads a regular file. Anything else that is neither a directory nor a symlink, such as a
+/// FIFO or a device, becomes an `other` row without contents: reading one can block or never
+/// end.
+fn file_row(name: String, path: &Path, meta: &Metadata) -> Result<Row, String> {
+    if !meta.is_file() {
+        return Ok(row(name, Kind::Other, meta, None, Some(Vec::new())));
+    }
+    let data = fs::read(path).map_err(|e| path_error(path, e))?;
+    Ok(row(name, Kind::File, meta, None, Some(data)))
 }
 
 fn row(

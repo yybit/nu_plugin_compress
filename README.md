@@ -75,11 +75,18 @@ open src.zip | where name == src/main.rs | get 0.data | decode
 ```
 
 `archive open src` stores entries as `src`, `src/...`; `archive open .` stores the
-directory's contents without a prefix. Symlinks inside a directory stay symlinks.
+directory's contents without a prefix. Symlinks inside a directory stay symlinks. Other
+special files, such as FIFOs and devices, become `other` rows without contents.
 
-`to tar` and `to zip` read nothing from disk: a file row needs its data, a symlink row its
-target. Stored names use `/` separators; absolute names and names containing `..` are
-rejected.
+`to tar` and `to zip` read nothing from disk: a file row needs its data, a symlink or
+hardlink row its target. Stored names use `/` separators; absolute names and names
+containing `..` are rejected. Zip has no hardlinks, so `to zip` rejects them. Modes are
+reported as the nine `rwx` bits, so setuid, setgid and sticky bits are lost on a round
+trip.
+
+Archives are handled in memory: `archive open` reads every file before producing rows,
+`to tar` and `to zip` build the whole archive before writing it, and `from zip` reads the
+whole archive first. Peak memory is about the size of the input files plus the archive.
 
 `from tar` and `from zip` report names as stored, which can be absolute or contain `..`.
 `archive save` rejects those, along with symlinks that lead outside the destination, and
